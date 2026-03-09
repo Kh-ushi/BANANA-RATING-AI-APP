@@ -169,8 +169,8 @@ async function handleRoute(request, { params }) {
         console.error('Cloudinary upload error:', err.message)
       }
 
-      // Analyze with Gemini Vision
-      const model = genAI.getGenerativeModel({ model: 'gemini-2.0-flash' })
+      // Analyze with Gemini Vision (with retry logic for rate limits)
+      const model = genAI.getGenerativeModel({ model: 'gemini-2.5-flash' })
 
       const prompt = `You are an expert banana critic with a PhD in Bananology from the prestigious Banana University. Analyze the banana in this image and rate it from 1.00 to 10.00.
 
@@ -186,16 +186,34 @@ Return ONLY valid JSON (no markdown, no code blocks, no extra text):
 
 The commentary must be 1-2 sentences, sarcastic, witty, and hilarious. Channel your inner Gordon Ramsay reviewing bananas. Be creative and unique each time.`
 
-      const result = await model.generateContent([
-        prompt,
-        {
-          inlineData: {
-            data: image,
-            mimeType: mimeType || 'image/jpeg'
+      // Retry function for Gemini API
+      const callGeminiWithRetry = async (maxRetries = 3) => {
+        for (let attempt = 0; attempt < maxRetries; attempt++) {
+          try {
+            const res = await model.generateContent([
+              prompt,
+              {
+                inlineData: {
+                  data: image,
+                  mimeType: mimeType || 'image/jpeg'
+                }
+              }
+            ])
+            return res
+          } catch (err) {
+            console.error(`Gemini attempt ${attempt + 1} failed:`, err.message)
+            if (attempt < maxRetries - 1 && (err.message?.includes('429') || err.message?.includes('quota') || err.message?.includes('Too Many'))) {
+              const delay = Math.pow(2, attempt + 1) * 2000 // 4s, 8s, 16s
+              console.log(`Retrying in ${delay}ms...`)
+              await new Promise(r => setTimeout(r, delay))
+            } else {
+              throw err
+            }
           }
         }
-      ])
+      }
 
+      const result = await callGeminiWithRetry()
       let responseText = result.response.text()
       // Clean up response - remove markdown code blocks if present
       responseText = responseText.replace(/```json\n?/g, '').replace(/```\n?/g, '').trim()
